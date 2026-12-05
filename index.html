@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cybersecurity Secure Bank — CTF1 Blue Team Report</title>
+<meta name="description" content="A CSCI 430 blue-team report: rebuilding a vulnerable banking web app securely and hardening the host, with the scripts and the course sources behind each defense.">
+<style>
+  :root{--bg:#0f1115;--surface:#171a21;--surface2:#1e222b;--border:#2a2f3a;
+    --text:#e8eaed;--muted:#a6adbb;--accent:#5aa9ff;--accent2:#2a9d8f;--radius:10px;--maxw:820px;}
+  @media (prefers-color-scheme: light){:root{--bg:#f7f8fa;--surface:#fff;--surface2:#f1f3f6;
+    --border:#e2e5ea;--text:#1a1d23;--muted:#555c68;--accent:#1f6feb;--accent2:#0f6e56;}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);line-height:1.65;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent)}
+  .wrap{max-width:var(--maxw);margin:0 auto;padding:0 20px}
+  header{padding:56px 0 24px;border-bottom:1px solid var(--border)}
+  h1{font-size:30px;line-height:1.2;margin:0 0 8px}
+  .by{color:var(--muted);font-size:15px}
+  .abstract{margin:22px 0 0;padding:14px 18px;background:var(--surface);border:1px solid var(--border);
+    border-radius:var(--radius);color:var(--muted);font-size:15px}
+  h2{font-size:21px;margin:38px 0 10px;padding-top:8px}
+  p{margin:10px 0}
+  pre{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+    padding:13px 15px;overflow:auto;font-size:12.5px;line-height:1.5;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  code{background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:1px 5px;
+    font-size:12.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  pre code{background:none;border:none;padding:0;font-size:inherit}
+  .filename{font-size:12px;color:var(--muted);font-family:ui-monospace,monospace;margin:14px 0 4px}
+  .src{font-size:13.5px;color:var(--accent2);border-left:3px solid var(--accent2);
+    background:var(--surface2);border-radius:0 8px 8px 0;padding:8px 14px;margin:10px 0}
+  table{width:100%;border-collapse:collapse;font-size:14px;margin:12px 0}
+  td,th{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{color:var(--muted);font-weight:600}
+  ol.refs{font-size:14px;color:var(--muted);padding-left:22px}
+  ol.refs li{margin:7px 0}
+  .toplinks{margin-top:14px;font-size:14px}
+  footer{margin:40px 0 56px;padding-top:18px;border-top:1px solid var(--border);color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Rebuilding a vulnerable banking web app securely</h1>
+  <div class="by">CSCI 430 — CTF1 Blue Team Report · Isabella Wu · Team 6 (Blue)</div>
+  <div class="toplinks"><a href="report/CTF1_Blue_Defense_Report.pdf">PDF version</a> ·
+    <a href="https://github.com/wuisabel-gif/cybersecurity-secure-bank">source &amp; full scripts on GitHub</a></div>
+  <p class="abstract">In CTF1 our team defended a banking web app that a grader exercised
+  over HTTP while other teams attacked it. The starter app had SQL injection, plaintext
+  passwords, and a forgeable cookie; we reimplemented it securely, closed a planted
+  backdoor, hardened the host, and bound each session to its client IP after seeing our red
+  teammates' cookie-sniffing attack. The red team's automated SQL-injection run
+  (<strong>8,679 attempts</strong>) never succeeded.</p>
+</div></header>
+
+<main class="wrap">
+
+<h2>1. The vulnerabilities we started from</h2>
+<p>Recon on the sample app found four real problems: SQL queries built by string
+concatenation (injectable), plaintext passwords in the database, a login cookie that was
+simply <code>user=&lt;name&gt;</code> (forgeable), and a rule that rejected short passwords
+— which would have dropped legitimate scoring requests, since the rules say to accept every
+password. We reimplemented the app from scratch.</p>
+
+<h2>2. SQL injection — closed with prepared statements</h2>
+<p>Every query uses PDO prepared statements with <code>EMULATE_PREPARES</code> off, so user
+input is sent to the database separately from the query and can never be parsed as SQL.</p>
+<div class="filename">app/login.php (excerpt)</div>
+<pre><code>$stmt = db()-&gt;prepare('SELECT id, pass_hash FROM accounts WHERE username = ?');
+$stmt-&gt;execute([$user]);   // ' OR '1'='1 is just a username that doesn't exist</code></pre>
+<div class="src"><strong>Course source:</strong> Intrusions — initial access via injection
+[2]; Stallings &amp; Brown, <em>Computer Security</em>, software/database security [4].</div>
+
+<h2>3. Passwords, sessions, and safe money</h2>
+<p>Passwords are stored with <code>password_hash</code> / <code>password_verify</code> (no
+plaintext). Login uses PHP native sessions with <code>session_regenerate_id(true)</code>, so
+the cookie is a random server-validated token, not a forgeable name. Withdraw is a single
+atomic conditional <code>UPDATE ... WHERE balance &gt;= ?</code> that can't be raced
+negative, amounts must match a strict decimal pattern, and the app connects as a
+least-privilege MySQL user with <code>db.php</code> locked to <code>640 root:www-data</code>.</p>
+<div class="src"><strong>Course source:</strong> Passwords — salted one-way hashing [1];
+Authentication / Access Control — session management and least privilege [3].</div>
+
+<h2>4. Finding and closing a backdoor</h2>
+<p>We wrote a read-only audit that scans the usual hiding places and re-ran it during the
+game. It found a planted <code>test</code> account with a <code>NOPASSWD:ALL</code> sudo
+rule — passwordless root for anyone who reached it. We removed the rule and locked the
+account.</p>
+<div class="filename">hardening/audit.sh (excerpt)</div>
+<pre><code>grep -rnE 'eval\(|base64_decode|shell_exec|system\(' /var/www/html/   # webshells
+ss -tlnp                                   # unexpected listening ports
+awk -F: '$3==0{print $1}' /etc/passwd      # UID-0 accounts
+for f in /etc/sudoers.d/*; do grep -l NOPASSWD "$f"; done             # rogue sudo
+find / -perm -4000 2&gt;/dev/null             # SUID binaries</code></pre>
+<div class="src"><strong>Course source:</strong> Intrusions — maintaining access
+(backdoors), covering tracks (rootkits, log tampering), and the host-audit checklist [2].</div>
+
+<h2>5. Hardening the host</h2>
+<p>We disabled the PHP functions webshells rely on, hid the Apache/PHP version banners,
+turned off directory listing, TRACE, SSI and CGI, and blocked source/backup files from
+download.</p>
+<div class="filename">hardening/harden-php.sh + harden-apache.sh (excerpt)</div>
+<pre><code>disable_functions = exec,passthru,shell_exec,system,proc_open,popen,eval
+allow_url_include = Off ; expose_php = Off                 # PHP
+ServerTokens Prod ; ServerSignature Off ; TraceEnable Off  # Apache</code></pre>
+<div class="src"><strong>Course source:</strong> Intrusions — reduce attack surface and
+remove the tools an attacker reuses [2]; defense-in-depth [4].</div>
+
+<h2>6. Defending a live attack: cookie sniffing</h2>
+<p>Our red teammates showed a cookie-sniffing attack: over plaintext HTTP, an attacker can
+read a logged-in user's session cookie and replay it to drain the account. We bound each
+session to the IP that logged in, so a stolen cookie replayed from another address is
+rejected while a legitimate client is unaffected.</p>
+<div class="filename">app/login.php + manage.php (excerpt)</div>
+<pre><code>// login.php
+$_SESSION['ip'] = $_SERVER['REMOTE_ADDR'];        // bind session to this IP
+// manage.php
+if (($_SESSION['ip'] ?? '') !== ($_SERVER['REMOTE_ADDR'] ?? '')) {
+    out('error=session_mismatch'); exit;          // replayed cookie from another IP
+}</code></pre>
+<div class="src"><strong>Course source:</strong> Intrusions — sniffing on a switch and ARP
+spoofing to read plaintext traffic [2]; Authentication — binding a session cookie to its
+client [3]. This is where seeing the red side directly improved our blue defense.</div>
+
+<h2>7. Results</h2>
+<table>
+  <tr><th>Signal</th><th>Value</th></tr>
+  <tr><td>Automated SQL-injection attempts (red sqlmap vs <code>login.php</code>)</td><td>8,679</td></tr>
+  <tr><td>…of those that succeeded</td><td>0</td></tr>
+  <tr><td>Planted backdoors found and closed</td><td>1 (<code>test</code> passwordless sudo)</td></tr>
+  <tr><td>Cookie-replay drains after IP-binding</td><td>0</td></tr>
+  <tr><td>Milestones passed</td><td>1 &amp; 2</td></tr>
+</table>
+<p>Every sqlmap payload returned the normal <code>error=bad_credentials</code> response —
+the prepared statements treated each injection as an ordinary username that did not exist.</p>
+
+<h2>8. What we learned</h2>
+<p>The lesson of CTF1 was to <strong>defend the application, not the network</strong>: the
+scoring clients and the attackers shared the same address range, so blocking IPs would have
+cost points. Every defense works on the content and behavior of a request — prepared
+statements, hashed passwords, server-validated sessions, strict amounts, least privilege,
+and an IP-bound cookie — not on where it came from.</p>
+
+<h2>References — course sources</h2>
+<ol class="refs">
+  <li>CSCI 430 Passwords lecture — salted one-way password hashing; never store plaintext.</li>
+  <li>CSCI 430 Intrusions lectures — the kill chain, injection and initial access,
+  sniffing/ARP spoofing, backdoors, rootkits, and the host-audit checklist.</li>
+  <li>CSCI 430 Authentication and Access Control lectures — session management, protecting
+  cookies, and least privilege.</li>
+  <li>W. Stallings &amp; L. Brown, <em>Computer Security: Principles and Practice</em> —
+  software/database security and defense-in-depth.</li>
+  <li>CSCI 430 CTF1 assignment and scoring rules (accept every password; defend without
+  IP-banning a shared range).</li>
+</ol>
+
+</main>
+<footer><div class="wrap">
+  Educational coursework for USC CSCI 430 (Team 6, Blue). Lab / localhost use only — no real
+  secrets are stored in this repository. MIT licensed. Full code:
+  <a href="https://github.com/wuisabel-gif/cybersecurity-secure-bank">github.com/wuisabel-gif/cybersecurity-secure-bank</a>.
+</div></footer>
+</body>
+</html>

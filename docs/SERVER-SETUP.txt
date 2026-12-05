@@ -1,0 +1,74 @@
+===========================================================
+CTF1 - TEAM 6 BLUE SERVER (uscbank6) - WHAT WE PUT ON IT
+===========================================================
+1. THE BANK APP  (in /var/www/html/)
+-----------------------------------------------------------
+Reimplemented from the buggy sample. Files:
+  register.php  - create account
+  login.php     - validate + serve session cookie
+  manage.php    - deposit / withdraw / balance / close
+  logout.php    - end session
+  db.php        - DB connection + helpers (perms 640, hidden)
+Security built in:
+  - PDO prepared statements (SQL injection impossible)
+  - password_hash / password_verify (no plaintext passwords)
+  - PHP native sessions (random PHPSESSID cookie, not forgeable)
+  - limited MySQL user 'bankapp' (not root)
+Database: 'bank' DB, 'accounts' table (id, username UNIQUE, pass_hash, balance).
+
+Passes Milestone 1 (register+login+cookie) and Milestone 2 (manage).
+
+-----------------------------------------------------------
+2. BACKDOOR WE FOUND AND CLOSED
+-----------------------------------------------------------
+Found: /etc/sudoers.d/test  gave a 'test' user passwordless root.
+Closed with:
+  sudo rm /etc/sudoers.d/test
+  sudo passwd -l test
+Re-run the audit (below) during the competition - the professor plants
+NEW backdoors at the competition stage.
+
+-----------------------------------------------------------
+3. HARDENING APPLIED
+-----------------------------------------------------------
+PHP   (/etc/php/7.4/apache2/conf.d/99-ctf-hardening.ini):
+  - disabled exec/system/shell_exec/... (kills webshells)
+  - expose_php Off, allow_url_include Off
+Apache (/etc/apache2/conf-available/ctf-hardening.conf):
+  - no directory listing, hidden version banner
+  - denies .bak/.old/.sql/source files
+File perms: docroot dirs 750, files 640, db.php root:www-data.
+
+-----------------------------------------------------------
+4. COOKIE-SNIFFING DEFENSE (anti session-hijack)
+-----------------------------------------------------------
+Red team can sniff the session cookie off plaintext HTTP and replay it to
+drain an account. We bound each session to the IP that logged in:
+  login.php :  $_SESSION['ip'] = $_SERVER['REMOTE_ADDR'];
+  manage.php:  reject if $_SESSION['ip'] != current IP  (error=session_mismatch)
+A stolen cookie replayed from another IP is now useless. Legit clients keep
+one IP so they are unaffected.
+
+-----------------------------------------------------------
+5. MONITORING  (run during the competition)
+-----------------------------------------------------------
+Watch live attacks in the access log:
+  sudo tail -f /var/log/apache2/access.log
+Look for: UNION SELECT, ' OR '1'='1, --, %27, ../, /etc/passwd, <script>,
+bursts of 404s, sqlmap/nikto user-agents.
+
+-----------------------------------------------------------
+6. RE-AUDIT FOR BACKDOORS  (run periodically during competition)
+-----------------------------------------------------------
+  sudo bash ~/00-audit.sh | tee ~/audit.txt
+Checks: webshells, open ports, rogue sudo (NOPASSWD), unknown SSH keys,
+UID-0 accounts, recent files, SUID binaries.
+
+-----------------------------------------------------------
+7. VERIFY THE APP STILL WORKS  (after ANY change)
+-----------------------------------------------------------
+  IP=$(hostname -I | awk '{print $1}')
+  curl -s "http://$IP/register.php?user=chk&pass=pw"; echo
+  curl -s -c /tmp/j "http://$IP/login.php?user=chk&pass=pw"; echo
+  curl -s -b /tmp/j "http://$IP/manage.php?action=deposit&amount=10"; echo
+Want: registered / login=ok / balance=10

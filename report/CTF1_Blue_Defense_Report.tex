@@ -1,0 +1,155 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usepackage{parskip}
+\usepackage{titlesec}
+\setlength{\parskip}{6pt}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\definecolor{cbg}{gray}{0.96}
+\lstset{backgroundcolor=\color{cbg},basicstyle=\ttfamily\small,breaklines=true,
+  frame=single,framerule=0pt,columns=fullflexible,xleftmargin=6pt,aboveskip=8pt,belowskip=8pt}
+
+\title{\textbf{CSCI 430 --- CTF1 Blue Team Defense Report}\\[0.3em]
+\large Rebuilding a vulnerable banking web app securely, and hardening the host}
+\author{Isabella Wu \quad\textbullet\quad Team 6 (Blue)}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent In CTF1 our team defended \texttt{blueserver} (\texttt{uscbank6}): a banking web
+app that a grader exercised over HTTP while other teams attacked it. The starter app was
+riddled with holes --- SQL injection, plaintext passwords, a forgeable cookie. We
+reimplemented it securely, closed a planted backdoor, hardened PHP and Apache, and after
+seeing our red teammates' cookie-sniffing attack we bound each session to its client IP.
+The red team's automated SQL-injection run (8,679 attempts) never succeeded.
+\end{abstract}
+
+\section{The target and its vulnerabilities}
+The server shipped with a sample PHP/MySQL bank exposing GET endpoints
+(\texttt{register}, \texttt{login} which must serve a cookie, \texttt{manage} for
+deposit/withdraw/balance/close, and \texttt{logout}). Recon found four real problems: SQL
+queries built by string concatenation (injectable), passwords stored in plaintext, a login
+cookie that was simply \texttt{user=<name>} (so anyone could forge it), and a rule that
+rejected short passwords --- which would have dropped legitimate scoring requests, since
+the rules say to accept every password. We reimplemented the app from scratch.
+
+\section{Securing the application}
+\textbf{SQL injection --- closed with prepared statements.} Every query uses PDO prepared
+statements with \texttt{ATTR\_EMULATE\_PREPARES} off, so user input is sent to the database
+separately from the query and can never be parsed as SQL.
+\begin{lstlisting}[language=PHP]
+$stmt = db()->prepare('SELECT id, pass_hash FROM accounts WHERE username = ?');
+$stmt->execute([$user]);                 // ' OR '1'='1 is just a username that doesn't exist
+\end{lstlisting}
+\emph{Course source:} Intrusions --- initial access / exploitation via injection [2]; Stallings
+\& Brown, \emph{Computer Security}, software/database security [4].
+
+\textbf{No plaintext passwords.} Passwords are stored with \texttt{password\_hash} and
+checked with \texttt{password\_verify}. \emph{Course source:} Passwords lecture --- never
+store plaintext; store a salted one-way hash [1].
+
+\textbf{Real, non-forgeable sessions.} Login uses PHP native sessions with
+\texttt{session\_regenerate\_id(true)}, so the cookie is a random server-validated token
+rather than a name an attacker can type. \emph{Course source:} Authentication / session
+management [3].
+
+\textbf{Safe money handling and least privilege.} Withdraw is a single atomic conditional
+\texttt{UPDATE ... WHERE balance >= ?} so concurrent requests cannot overdraw; amounts must
+match a strict decimal pattern; the app connects as a limited MySQL user (not root), and
+\texttt{db.php} is \texttt{640 root:www-data}. \emph{Course source:} Access control ---
+least privilege [3].
+
+\section{Finding and closing a backdoor}
+The instructor plants backdoors, so we wrote a read-only audit script that scans the usual
+hiding places --- webshells in the docroot, unexpected listening ports, cron persistence,
+unknown SSH keys, UID-0 accounts, dangerous sudo rules, recently changed files, and SUID
+binaries --- and re-ran it during the game.
+\begin{lstlisting}[language=bash]
+grep -rnE 'eval\(|base64_decode|shell_exec|system\(' /var/www/html/   # webshells
+ss -tlnp                                   # unexpected listening ports
+awk -F: '$3==0{print $1}' /etc/passwd      # UID-0 accounts
+for f in /etc/sudoers.d/*; do grep -l NOPASSWD "$f"; done             # rogue sudo
+find / -perm -4000 2>/dev/null             # SUID binaries
+\end{lstlisting}
+It found a planted \texttt{test} account with a \texttt{NOPASSWD:ALL} rule in
+\texttt{/etc/sudoers.d} --- passwordless root for anyone who reached it. We removed the rule
+and locked the account. \emph{Course source:} Intrusions --- maintaining access (backdoors)
+and covering tracks (rootkits, log tampering); the host-audit checklist [2].
+
+\section{Hardening the host}
+We disabled the PHP functions webshells rely on, hid the Apache and PHP version banners,
+turned off directory listing, TRACE, SSI and CGI, blocked source/backup files from
+download, and locked docroot permissions.
+\begin{lstlisting}
+disable_functions = exec,passthru,shell_exec,system,proc_open,popen,eval
+allow_url_include = Off ; expose_php = Off          ; (PHP)
+ServerTokens Prod ; ServerSignature Off ; TraceEnable Off   ; (Apache)
+\end{lstlisting}
+\emph{Course source:} Intrusions --- reduce the attack surface and remove the tools an
+attacker reuses [2]; firewalls / defense-in-depth [4].
+
+\section{Defending a live attack: cookie sniffing}
+Our red teammates showed a cookie-sniffing attack: because traffic is plaintext HTTP, an
+attacker on the network can read a logged-in user's session cookie and replay it to drain
+the account. We realized our own server had the same weakness, so we \textbf{bound each
+session to the IP that logged in}. A stolen cookie replayed from another address is now
+rejected, while a legitimate client (one IP for its session) is unaffected.
+\begin{lstlisting}[language=PHP]
+// login.php
+$_SESSION['ip'] = $_SERVER['REMOTE_ADDR'];        // bind session to this IP
+// manage.php
+if (($_SESSION['ip'] ?? '') !== ($_SERVER['REMOTE_ADDR'] ?? '')) {
+    out('error=session_mismatch'); exit;          // replayed cookie from another IP
+}
+\end{lstlisting}
+\emph{Course source:} Intrusions --- sniffing on a switch and ARP spoofing to read
+plaintext traffic [2]; Authentication --- protecting session cookies (bind the cookie to
+the client) [3]. This is the clearest case where seeing the red side directly improved our
+blue defense.
+
+\section{Results}
+\begin{center}
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Signal} & \textbf{Value} \\
+\midrule
+Automated SQL-injection attempts (red sqlmap vs \texttt{login.php}) & 8{,}679 \\
+\quad of those that succeeded & 0 \\
+Planted backdoors found and closed & 1 (\texttt{test} passwordless sudo) \\
+Plaintext passwords / forgeable cookies after the rebuild & 0 \\
+Cookie-replay drains after IP-binding & 0 \\
+Milestones passed & 1 \& 2 (register/login/cookie; manage/logout) \\
+\bottomrule
+\end{tabular}
+\end{center}
+Every sqlmap payload returned the normal \texttt{error=bad\_credentials} response --- the
+prepared statements treated each injection as an ordinary username that did not exist.
+
+\section{What we learned}
+The main lesson of CTF1 was to \textbf{defend the application, not the network}: the scoring
+clients and the attackers shared the same address range, so blocking IPs would have cost us
+points. Every defense works on the content and behavior of a request --- prepared
+statements, hashed passwords, server-validated sessions, strict amounts, least privilege,
+and an IP-bound cookie --- not on where the request came from.
+
+\section{Course sources}
+\begin{itemize}[nosep,leftmargin=1.3em]
+\item [1] CSCI 430 Passwords lecture --- salted one-way password hashing; never store plaintext.
+\item [2] CSCI 430 Intrusions lectures --- the kill chain, injection and initial access, sniffing/ARP spoofing, backdoors, rootkits, and the host-audit checklist.
+\item [3] CSCI 430 Authentication and Access Control lectures --- session management, protecting cookies, and least privilege.
+\item [4] W. Stallings and L. Brown, \emph{Computer Security: Principles and Practice} --- software/database security and firewalls / defense-in-depth.
+\item [5] CSCI 430 CTF1 assignment and scoring rules (accept every password; defend without IP-banning shared ranges).
+\end{itemize}
+
+\vspace{6pt}\hrule\vspace{4pt}
+\noindent\small The full application and hardening scripts are in this repository.
+Educational lab project for USC CSCI 430.
+\end{document}
