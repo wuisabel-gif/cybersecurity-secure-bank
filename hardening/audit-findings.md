@@ -23,11 +23,11 @@ Removes only `test`'s free root; root and all real logins are untouched.
 ## Reviewed and CLEAN (do not change)
 - **Cron (§5):** stock Debian jobs only (apache2, apt-compat, dpkg, logrotate,
   e2scrub, php sessionclean). No persistence backdoor.
-- **SSH keys (§6):** every `usc430xxxx` = a classmate; `sunshine` + `mirkovic`
-  (professor) + `gbartlet`/`glawler` (SPHERE staff) are legitimate provisioned
-  accounts. Each key only admits its owner. Removing the professor's key would
-  lock out the grader — DO NOT touch these. (Using others' accounts to hop in is
-  out-of-scope per the assignment anyway.)
+- **SSH keys (§6):** every authorized key belonged to a classmate, the course
+  staff, or the testbed provisioning accounts — all expected on a shared lab
+  image. Each key only admits its owner, and removing the staff key would lock
+  out the grader, so these were left untouched. (Using others' accounts to hop
+  in is out of scope per the assignment anyway.)
 - **UID 0 (§7):** only `root`. No rogue superuser.
 - **SUID (§9):** all standard Debian binaries. Nothing planted.
 - **Recent files (§8):** our 5 app files + a teammate's bash_history. Expected.

@@ -9,7 +9,7 @@ ephemeral — this is the durable record; redeploy from here if the node resets.
 ```bash
 # from the team6blue XDC (experiment real.uscbank6.csci430):
 ssh blueserver
-# prompt should become: usc430wgbl@blueserver:~$
+# prompt should become: student@blueserver:~$
 ```
 
 ## 1. Audit for backdoors (READ-ONLY, run this again and again)
